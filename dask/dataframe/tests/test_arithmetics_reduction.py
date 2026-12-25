@@ -1204,6 +1204,44 @@ def test_series_comparison_nan(comparison):
     )
 
 
+@pytest.mark.parametrize("comparison", ["lt", "gt", "le", "ge", "ne", "eq"])
+@pytest.mark.parametrize("npartitions", [1, 2])
+def test_series_comparison_listlike(comparison, npartitions):
+    pdf = pd.Series([1, 2, 3, 4], index=[10, 20, 30, 40], name="c0")
+    ds = dd.from_pandas(pdf, npartitions=npartitions)
+    other = [1, 0, 3, 5]
+    assert_eq(getattr(ds, comparison)(other), getattr(pdf, comparison)(other))
+    assert_eq(
+        getattr(ds, comparison)(np.asarray(other)),
+        getattr(pdf, comparison)(np.asarray(other)),
+    )
+
+
+def test_series_ne_listlike_single_element():
+    # https://github.com/dask/dask/issues/12947
+    pdf = pd.DataFrame({"c0": [1]})
+    ddf = dd.from_pandas(pdf, npartitions=1)
+    assert_eq(ddf["c0"].ne([1]), pdf["c0"].ne([1]))
+
+
+def test_series_eq_dask_array_values():
+    # https://github.com/dask/dask/issues/12946
+    pdf = pd.DataFrame({"c0": [1]})
+    ddf = dd.from_pandas(pdf, npartitions=1)
+    assert_eq(ddf["c0"].eq(ddf["c0"].values), pdf["c0"].eq(pdf["c0"].values))
+
+    pdf = pd.Series([1, 2, 3, 4], index=[10, 20, 30, 40], name="c0")
+    ds = dd.from_pandas(pdf, npartitions=2)
+    assert_eq(ds.eq(ds.values), pdf.eq(pdf.values))
+    assert_eq(ds.ne(ds.values), pdf.ne(pdf.values))
+
+
+def test_frame_eq_dask_array_values():
+    pdf = pd.DataFrame({"c0": [1, 2], "c1": [3, 4]})
+    ddf = dd.from_pandas(pdf, npartitions=2)
+    assert_eq(ddf.eq(ddf.values), pdf.eq(pdf.values))
+
+
 def test_sum_intna():
     a = pd.Series([1, None, 2], dtype=pd.Int32Dtype())
     b = dd.from_pandas(a, 2)

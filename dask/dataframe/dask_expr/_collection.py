@@ -179,15 +179,56 @@ def _wrap_expr_api(*args, wrap_api=None, **kwargs):
     return result
 
 
+def _convert_dask_array_operand(frame, other):
+    """Convert a dask Array operand into a Series/DataFrame aligned to ``frame``."""
+    if isinstance(other, da.Array):
+        other = from_dask_array(other, index=frame.index, columns=frame.columns)
+        if frame.ndim == 1 and len(frame.columns):
+            other = other[frame.columns[0]]
+    return other
+
+
+def _is_series_positional_listlike(other):
+    """Return True if ``other`` should compare positionally like a pandas list-like."""
+    if other is None or isinstance(other, (str, bytes)):
+        return False
+    if is_dask_collection(other) or is_series_like(other) or is_dataframe_like(other):
+        return False
+    if pd_is_scalar(other):
+        return False
+    return pd.api.types.is_list_like(other)
+
+
+def _series_compare_listlike_partition(
+    part, values, lengths, method, fill_value, partition_info=None
+):
+    i = partition_info["number"]
+    start = sum(lengths[:i])
+    stop = start + lengths[i]
+    return getattr(part, method)(values[start:stop], fill_value=fill_value)
+
+
+def _compare_series_listlike(series, other, method, fill_value):
+    values = np.asarray(other)
+    lengths = new_collection(expr.Lengths(series.expr))
+    meta = getattr(series._meta, method)(series._meta)
+    return series.map_partitions(
+        _series_compare_listlike_partition,
+        values,
+        lengths,
+        method=method,
+        fill_value=fill_value,
+        meta=meta,
+    )
+
+
 def _wrap_expr_op(self, other, op=None):
     # Wrap expr operator
     assert op is not None
     if isinstance(other, FrameBase):
         other = other.expr
-    elif isinstance(other, da.Array):
-        other = from_dask_array(other, index=self.index, columns=self.columns)
-        if self.ndim == 1 and len(self.columns):
-            other = other[self.columns[0]]
+    else:
+        other = _convert_dask_array_operand(self, other)
 
     if (
         not isinstance(other, expr.Expr)
@@ -3767,6 +3808,7 @@ class DataFrame(FrameBase):
         if level is not None:
             raise NotImplementedError("level must be None")
         axis = self._validate_axis(axis)
+        other = _convert_dask_array_operand(self, other)
         return new_collection(expr_cls(self, other, axis))
 
     def lt(self, other, level=None, axis=0):
@@ -4275,6 +4317,13 @@ class Series(FrameBase):
         if level is not None:
             raise NotImplementedError("level must be None")
         self._validate_axis(axis)
+        # Index overrides ``.index`` and does not support these operand conversions.
+        if not isinstance(self, Index):
+            other = _convert_dask_array_operand(self, other)
+            if _is_series_positional_listlike(other):
+                return _compare_series_listlike(
+                    self, other, expr_cls.operation.method, fill_value
+                )
         return new_collection(expr_cls(self, other, fill_value=fill_value))
 
     def lt(self, other, level=None, fill_value=None, axis=0):
